@@ -222,6 +222,62 @@
       b.onclick = function () { document.getElementById('rout').innerHTML = '<p>Loading...</p>'; loader(x.aid).then(function (rows) { loaded = { aid: x.aid, title: x.title, rows: rows }; dash(); }).catch(function (e) { document.getElementById('rout').innerHTML = '<div class="banner bad">' + esc(e.message) + '</div>'; }); };
       a.appendChild(b);
     });
+    if (FIXED && list.length >= 2) growthPanel(list, loader);
+  }
+
+  /* ---------- growth: compare two administrations of the same fixed form ---------- */
+  function growthPanel(list, loader) {
+    var a = document.getElementById('alist'), box = el('div', 'card');
+    box.style.margin = '12px 0 0';
+    var opts = list.map(function (x) { return '<option value="' + esc(x.aid) + '">' + esc(x.title) + ' (' + x.n + (x.last ? ', ' + new Date(x.last).toLocaleDateString() : '') + ')</option>'; }).join('');
+    box.innerHTML = '<h4 style="margin:0 0 6px">Growth: compare two times the form was given</h4><p class="small muted" style="margin:0 0 8px">Pick the earlier administration as Pre and the later one as Post. Students are matched by first and last name.</p>' +
+      '<div class="filters" style="margin:0"><div><label for="gpre">Pre</label><select id="gpre">' + opts + '</select></div><div><label for="gpost">Post</label><select id="gpost">' + opts + '</select></div><div><button class="tbtn primary" id="ggo" type="button">Show growth</button></div></div>';
+    a.appendChild(box);
+    var sorted = list.slice().sort(function (x, y) { return (x.last || '') > (y.last || '') ? 1 : -1; });
+    document.getElementById('gpre').value = sorted[0].aid; document.getElementById('gpost').value = sorted[sorted.length - 1].aid;
+    document.getElementById('ggo').onclick = function () {
+      var pa = document.getElementById('gpre').value, pb = document.getElementById('gpost').value, out = document.getElementById('rout');
+      if (pa === pb) { out.innerHTML = '<div class="banner warn">Pick two different administrations.</div>'; return; }
+      out.innerHTML = '<p>Loading...</p>';
+      Promise.all([loader(pa), loader(pb)]).then(function (res) { growth(res[0], res[1], list.filter(function (x) { return x.aid === pa; })[0].title, list.filter(function (x) { return x.aid === pb; })[0].title); })
+        .catch(function (e) { out.innerHTML = '<div class="banner bad">' + esc(e.message) + '</div>'; });
+    };
+  }
+  function nameKey(r) { return (String(r.first) + '|' + String(r.last)).toLowerCase().replace(/\s+/g, ' ').trim(); }
+  function groupScores(r) {
+    var by = {}; r.items.forEach(function (it) { var k = UNIT.domains ? STANDARDS[it.std].dom : it.std, b = by[k] || (by[k] = { e: 0, p: 0 }); b.e += it.e; b.p += it.p; });
+    return by;
+  }
+  function growth(preRows, postRows, preTitle, postTitle) {
+    var out = document.getElementById('rout'), A = {}, B = {};
+    latestPer(preRows).forEach(function (r) { A[nameKey(r)] = r; });
+    latestPer(postRows).forEach(function (r) { B[nameKey(r)] = r; });
+    var both = Object.keys(B).filter(function (k) { return A[k]; }), onlyPre = Object.keys(A).filter(function (k) { return !B[k]; }), onlyPost = Object.keys(B).filter(function (k) { return !A[k]; });
+    var cols = UNIT.domains ? UNIT.domains.map(function (d) { return d.name; }) : Object.keys(STANDARDS).sort();
+    if (!both.length) { out.innerHTML = '<div class="banner warn">No student appears in both. Students are matched by first and last name, so check spelling in the Sheet.</div>'; return; }
+    var sumA = 0, sumB = 0, up = 0, gA = {}, gB = {};
+    var rows = both.map(function (k) {
+      var a = A[k], b = B[k], pa = pct(a.score, a.possible), pb = pct(b.score, b.possible); sumA += pa; sumB += pb; if (pb > pa) up++;
+      var ga = groupScores(a), gb = groupScores(b);
+      cols.forEach(function (c) { [[ga, gA], [gb, gB]].forEach(function (pair) { var s = pair[0][c]; if (s) { var t = pair[1][c] || (pair[1][c] = { e: 0, p: 0 }); t.e += s.e; t.p += s.p; } }); });
+      return { r: b, pa: pa, pb: pb, ga: ga, gb: gb };
+    }).sort(function (x, y) { return (y.pb - y.pa) - (x.pb - x.pa); });
+    var n = both.length, h = '';
+    h += '<div class="card" style="margin-bottom:10px"><h2 style="margin:0">Growth</h2><div class="muted small">Pre: ' + esc(preTitle) + ' &middot; Post: ' + esc(postTitle) + ' &middot; ' + n + ' students took both' + (onlyPre.length || onlyPost.length ? ' (' + onlyPre.length + ' only took Pre, ' + onlyPost.length + ' only took Post)' : '') + '</div></div>';
+    h += '<div class="cards4"><div class="stat"><b>' + Math.round(sumA / n) + '%</b>Pre average</div><div class="stat"><b>' + Math.round(sumB / n) + '%</b>Post average</div><div class="stat"><b>' + (Math.round(sumB / n) - Math.round(sumA / n) >= 0 ? '+' : '') + (Math.round(sumB / n) - Math.round(sumA / n)) + '</b>points of change</div><div class="stat"><b>' + up + ' of ' + n + '</b>students improved</div></div>';
+    h += '<div class="card" style="margin:12px 0"><h3>' + (UNIT.domains ? 'By domain' : 'By standard') + ': Pre to Post</h3>' + cols.filter(function (c) { return gA[c] && gB[c]; }).map(function (c) {
+      var a = pct(gA[c].e, gA[c].p), b = pct(gB[c].e, gB[c].p), d = b - a;
+      return '<div class="stdbar"><span><b>' + esc(c) + '</b></span><div class="bar"><i class="' + band(b) + '" style="width:' + b + '%"></i></div><span>' + a + '% &rarr; ' + b + '% <b style="color:' + (d >= 0 ? '#047857' : '#b91c1c') + '">(' + (d >= 0 ? '+' : '') + d + ')</b></span></div>';
+    }).join('') + '</div>';
+    h += '<h3>Students</h3><table class="rt"><thead><tr><th>Student</th><th>Period</th><th>Pre</th><th>Post</th><th>Change</th>' + cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+    rows.forEach(function (x) {
+      var d = x.pb - x.pa;
+      h += '<tr><td>' + esc(x.r.last) + ', ' + esc(x.r.first) + '</td><td>' + esc(x.r.period) + '</td><td>' + x.pa + '%</td><td><span class="pill ' + band(x.pb) + '">' + x.pb + '%</span></td><td><b style="color:' + (d >= 0 ? '#047857' : '#b91c1c') + '">' + (d >= 0 ? '+' : '') + d + '</b></td>' +
+        cols.map(function (c) { var a = x.ga[c], b = x.gb[c]; if (!a || !b) return '<td>-</td>'; return '<td>' + pct(a.e, a.p) + ' &rarr; ' + pct(b.e, b.p) + '</td>'; }).join('') + '</tr>';
+    });
+    h += '</tbody></table>';
+    if (onlyPre.length || onlyPost.length) h += '<p class="small muted">Not matched: ' + onlyPre.map(function (k) { return esc(A[k].first + ' ' + A[k].last) + ' (Pre only)'; }).concat(onlyPost.map(function (k) { return esc(B[k].first + ' ' + B[k].last) + ' (Post only)'; })).join(', ') + '. A name typed two ways will not match.</p>';
+    out.innerHTML = h;
   }
 
   function leftCell(r) {
@@ -233,6 +289,28 @@
   function latestPer(rows) {
     var m = {}; rows.slice().sort(function (a, b) { return (a.at || '') > (b.at || '') ? 1 : -1; }).forEach(function (a) { m[(a.last + '|' + a.first + '|' + a.period).toLowerCase()] = a; });
     return Object.keys(m).map(function (k) { return m[k]; });
+  }
+  /* ---------- small-group lists: students under 50% by domain (or standard), then by standard ---------- */
+  function groupingHtml(rows) {
+    function lists(keyOf, labelOf, keys, min) {
+      return keys.map(function (k) {
+        var who = rows.filter(function (r) { var e = 0, p = 0; r.items.forEach(function (it) { if (keyOf(it.std) === k) { e += it.e; p += it.p; } }); return p && pct(e, p) < 50; });
+        if (who.length < min) return '';
+        return '<div class="card" style="margin:8px 0"><b>' + esc(labelOf(k)) + '</b> <span class="muted small">&middot; ' + who.length + ' student' + (who.length === 1 ? '' : 's') + '</span><div style="margin-top:6px">' +
+          who.map(function (r) { return '<span class="pill" style="display:inline-block;margin:2px 3px;background:#f3f4f6;color:#111827">' + esc(r.first + ' ' + r.last) + ' (' + esc(r.period) + ')</span>'; }).join('') + '</div></div>';
+      }).join('');
+    }
+    var present = {}; rows.forEach(function (r) { r.items.forEach(function (it) { present[it.std] = 1; }); });
+    var stdKeys = Object.keys(present).sort(), h = '<h3 style="margin-top:18px">Grouping and reteach</h3><p class="small muted" style="margin:0 0 6px">Students scoring below 50% in each area: ready-made small groups.</p>';
+    if (UNIT.domains) {
+      var doms = UNIT.domains.map(function (d) { return d.name; }).filter(function (d) { return stdKeys.some(function (s) { return STANDARDS[s].dom === d; }); });
+      h += lists(function (s) { return STANDARDS[s].dom; }, function (d) { return d; }, doms, 1) || '<p class="small">No student is under 50% in any domain.</p>';
+      h += '<h4 style="margin:14px 0 4px">By specific standard (2 or more students)</h4>';
+      h += lists(function (s) { return s; }, function (s) { return s + ' ' + STANDARDS[s].short; }, stdKeys, 2) || '<p class="small">No standard has 2 or more students under 50%.</p>';
+    } else {
+      h += lists(function (s) { return s; }, function (s) { return s + ' ' + STANDARDS[s].short; }, stdKeys, 1) || '<p class="small">No student is under 50% on any standard.</p>';
+    }
+    return h;
   }
   function dash(period) {
     var out = document.getElementById('rout'), rows = latestPer(loaded.rows), periods = {};
@@ -289,13 +367,14 @@
     /* students */
     var stds = Object.keys(STD).sort(), colOf = function (s) { return s; };
     if (UNIT.domains) { colOf = function (s) { return STANDARDS[s].dom; }; stds = UNIT.domains.map(function (d) { return d.name; }).filter(function (d) { return Object.keys(STD).some(function (s) { return STANDARDS[s].dom === d; }); }); }
-    h += '<h3>Students</h3><table class="rt"><thead><tr><th>Student</th><th>Period</th><th>Score</th><th>%</th><th>Status</th>' + stds.map(function (s) { return '<th>' + s + '</th>'; }).join('') + '<th>Time</th><th title="How many times the student left the test page, and how long they were away">Left page</th></tr></thead><tbody>';
+    h += '<h3>Students</h3><table class="rt"><thead><tr><th>Student</th><th>Period</th><th>Score</th><th>%</th><th>Status</th>' + stds.map(function (s) { return '<th>' + s + '</th>'; }).join('') + '<th>Focus areas (&lt;50%)</th><th>Time</th><th title="How many times the student left the test page, and how long they were away">Left page</th></tr></thead><tbody>';
     rows.slice().sort(function (a, b) { return pct(a.score, a.possible) - pct(b.score, b.possible); }).forEach(function (r) {
       var p = pct(r.score, r.possible), by = {}; r.items.forEach(function (it) { var k = colOf(it.std), b = by[k] || (by[k] = { e: 0, p: 0 }); b.e += it.e; b.p += it.p; });
       h += '<tr><td>' + esc(r.last) + ', ' + esc(r.first) + '</td><td>' + esc(r.period) + '</td><td>' + r.score + '/' + r.possible + '</td><td><b>' + p + '%</b></td><td><span class="pill ' + band(p) + '">' + BAND_NAME[band(p)] + '</span></td>' +
-        stds.map(function (s) { var x = by[s]; if (!x) return '<td>-</td>'; var q = pct(x.e, x.p); return '<td><span class="pill ' + band(q) + '">' + q + '%</span></td>'; }).join('') + '<td>' + Math.floor((r.secs || 0) / 60) + ':' + ('0' + ((r.secs || 0) % 60)).slice(-2) + '</td><td>' + leftCell(r) + '</td></tr>';
+        stds.map(function (s) { var x = by[s]; if (!x) return '<td>-</td>'; var q = pct(x.e, x.p); return '<td><span class="pill ' + band(q) + '">' + q + '%</span></td>'; }).join('') +
+        '<td style="text-align:left">' + (stds.filter(function (s) { return by[s] && pct(by[s].e, by[s].p) < 50; }).map(function (s) { return '<span class="pill low" style="margin:1px 2px;display:inline-block">' + esc(UNIT.domains ? s : s + ' ' + STANDARDS[s].short) + '</span>'; }).join('') || '&mdash;') + '</td>' + '<td>' + Math.floor((r.secs || 0) / 60) + ':' + ('0' + ((r.secs || 0) % 60)).slice(-2) + '</td><td>' + leftCell(r) + '</td></tr>';
     });
-    h += '</tbody></table><p class="small muted">Left page: how many times the student switched tabs or windows during the test, and the total time away. A browser cannot block this, so use it as a conversation starter, not proof. A student can also trigger it by accident (a notification, a pop-up).</p>';
+    h += '</tbody></table>' + groupingHtml(rows) + '<p class="small muted">Left page: how many times the student switched tabs or windows during the test, and the total time away. A browser cannot block this, so use it as a conversation starter, not proof. A student can also trigger it by accident (a notification, a pop-up).</p>';
     out.innerHTML = h;
     document.getElementById('per').onchange = function (e) { dash(e.target.value); };
     document.getElementById('pr').onclick = function () { var pa = document.getElementById('printArea'); pa.innerHTML = out.innerHTML; document.body.classList.add('printing'); var done = function () { document.body.classList.remove('printing'); window.removeEventListener('afterprint', done); }; window.addEventListener('afterprint', done); setTimeout(function () { window.print(); }, 150); };
